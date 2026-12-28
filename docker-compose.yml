@@ -1,0 +1,40 @@
+services:
+  mongodb:
+    image: mongo:7
+    container_name: codinglab-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - codinglab_mongo_data:/data/db
+
+  # Optional isolated production code runner container (no network, read-only root, capped CPU/RAM)
+  runner:
+    build:
+      context: ./runner
+      dockerfile: Dockerfile.runner
+    container_name: codinglab-runner
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    network_mode: "none"
+    profiles: ["production-runner"]
+
+  # Optional strict MySQL 8 container for practicing MySQL-specific syntax outside the WASM SQLite sandbox
+  mysql-sandbox:
+    image: mysql:8.0
+    container_name: codinglab-mysql-sandbox
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: sandbox_only_change_me
+      MYSQL_DATABASE: codinglab_sql_practice
+    ports:
+      - "3307:3306"
+    profiles: ["mysql"]
+
+volumes:
+  codinglab_mongo_data:

@@ -1,0 +1,14 @@
+{
+  "name": "codinglab-runner",
+  "version": "3.0.0",
+  "description": "codingLAB isolated local code & SQL execution microservice (dev-grade process isolation; use Docker/Judge0 in production)",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "sql.js": "^1.12.0",
+    "typescript": "^5.8.2"
+  }
+}

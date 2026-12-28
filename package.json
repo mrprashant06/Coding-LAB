@@ -1,0 +1,18 @@
+{
+  "name": "codinglab",
+  "version": "3.0.0",
+  "private": true,
+  "description": "codingLAB — Learn. Practice. Compile. Master. (MERN Stack + Isolated Code/SQL Runner)",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix runner install && npm --prefix frontend install",
+    "build": "npm --prefix frontend run build",
+    "start": "node backend/server.js",
+    "start:runner": "node runner/server.js",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:runner": "node --watch runner/server.js",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "seed": "npm --prefix backend run seed",
+    "import:content": "node backend/scripts/importContent.js",
+    "test": "npm --prefix backend test"
+  }
+}

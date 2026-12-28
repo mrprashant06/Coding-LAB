@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+frontend/dist/
+dist/
+
+# Environment variables (keep .env.example committed)
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Embedded MongoDB runtime storage (auto-created & auto-seeded on start)
+backend/data/mongodb/
+
+# Logs & temp
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Old v1/v2 legacy PDF reports (excluded from codingLAB 3.0 repo)
+RazorPrep_*.pdf

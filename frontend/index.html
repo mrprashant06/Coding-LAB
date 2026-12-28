@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0B0F14" />
+    <meta name="description" content="© codingLAB — Learn. Practice. Compile. Master. Coding education, SQL practice, technical interviews & CBT exams." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>codingLAB — Learn. Practice. Compile. Master.</title>
+    <script>
+      // Prevent dark/light theme flash before React mounts; respects system preference when unsaved
+      (function () {
+        try {
+          var saved = localStorage.getItem("codinglab_theme");
+          var theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+          document.documentElement.setAttribute("data-theme", theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", theme === "light" ? "#F4F6F8" : "#0B0F14");
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

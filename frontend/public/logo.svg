@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 44" fill="none">
+  <rect x="2" y="4" width="36" height="36" rx="8" fill="#151C25" stroke="#2A3543" stroke-width="1.6"/>
+  <path d="M14.5 15.5L8.5 22L14.5 28.5" stroke="#5B8CFF" stroke-width="2.7" stroke-linecap="square"/>
+  <path d="M22 13.5L17.5 30.5" stroke="#38BDF8" stroke-width="2.7" stroke-linecap="square"/>
+  <path d="M25.5 15.5L31.5 22L25.5 28.5" stroke="#E6EDF3" stroke-width="2.7" stroke-linecap="square"/>
+  <text x="48" y="28" font-family="'Segoe UI', Inter, system-ui, sans-serif" font-size="21" font-weight="500" letter-spacing="-0.5" fill="#E6EDF3">coding<tspan font-weight="800" fill="#5B8CFF">LAB</tspan></text>
+  <text x="49" y="38.5" font-family="'Cascadia Code', Consolas, monospace" font-size="7.3" font-weight="600" letter-spacing="0.7" fill="#8B949E">LEARN.PRACTICE.COMPILE.</text>
+</svg>
