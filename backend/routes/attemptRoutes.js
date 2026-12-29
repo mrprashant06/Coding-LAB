@@ -2,13 +2,15 @@ const express = require("express");
 const Question = require("../models/Question");
 const Attempt = require("../models/Attempt");
 const { getBookmarkedIdSet, buildAttemptDetail } = require("../services/attemptService");
+const { requireAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
+router.use(requireAuth);
 
 // GET /api/attempts
-router.get("/", async (_req, res, next) => {
+router.get("/", async (req, res, next) => {
   try {
-    const docs = await Attempt.find({ status: "submitted" })
+    const docs = await Attempt.find({ userId: req.user._id, status: "submitted" })
       .sort({ createdAt: -1 })
       .limit(50)
       .select("-answers -questionOrder")
@@ -44,7 +46,7 @@ router.get("/", async (_req, res, next) => {
 // GET /api/attempts/:id
 router.get("/:id", async (req, res, next) => {
   try {
-    const detail = await buildAttemptDetail(req.params.id);
+    const detail = await buildAttemptDetail(req.params.id, req.user._id);
     if (!detail) return res.status(404).json({ error: "Attempt not found." });
     return res.json(detail);
   } catch (err) {
@@ -55,7 +57,7 @@ router.get("/:id", async (req, res, next) => {
 // POST /api/attempts/:id/reattempt-wrong
 router.post("/:id/reattempt-wrong", async (req, res, next) => {
   try {
-    const att = await Attempt.findById(req.params.id);
+    const att = await Attempt.findOne({ _id: req.params.id, userId: req.user._id });
     if (!att) return res.status(404).json({ error: "Attempt not found." });
 
     const wrongIds = att.answers
@@ -71,6 +73,7 @@ router.post("/:id/reattempt-wrong", async (req, res, next) => {
     const presetName = `Retry Wrong (${att.presetName})`;
 
     const nextAtt = await Attempt.create({
+      userId: req.user._id,
       presetId: "reattempt-wrong",
       presetName,
       mode: "practice",
@@ -84,7 +87,7 @@ router.post("/:id/reattempt-wrong", async (req, res, next) => {
       maxScore: qDocs.length,
     });
 
-    const bSet = await getBookmarkedIdSet();
+    const bSet = await getBookmarkedIdSet(req.user._id);
     const sections = [];
     const seen = new Set();
     const questions = qDocs.map((q) => {

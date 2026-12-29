@@ -10,8 +10,10 @@ const {
   buildAttemptDetail,
 } = require("../services/attemptService");
 const { recordActivity } = require("../services/activityService");
+const { requireAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
+router.use(requireAuth);
 
 // POST /api/exams/start
 router.post("/start", async (req, res, next) => {
@@ -83,6 +85,7 @@ router.post("/start", async (req, res, next) => {
     const maxScore = Number(answerDocs.reduce((sum, a) => sum + a.marksPos, 0).toFixed(2));
 
     const attempt = await Attempt.create({
+      userId: req.user._id,
       presetId,
       presetName,
       mode,
@@ -96,7 +99,7 @@ router.post("/start", async (req, res, next) => {
       maxScore,
     });
 
-    const bSet = await getBookmarkedIdSet();
+    const bSet = await getBookmarkedIdSet(req.user._id);
     const sections = [];
     const seen = new Set();
     const payloadQuestions = selected.map((q) => {
@@ -135,7 +138,7 @@ router.post("/:id/hint", async (req, res, next) => {
     const questionId = req.body?.question_id;
     if (!questionId) return res.status(400).json({ error: "question_id is required." });
 
-    const att = await Attempt.findById(req.params.id);
+    const att = await Attempt.findOne({ _id: req.params.id, userId: req.user._id });
     if (!att) return res.status(404).json({ error: "Attempt not found." });
     if (att.mode === "exam") {
       return res.status(403).json({
@@ -169,7 +172,7 @@ router.post("/:id/check", async (req, res, next) => {
       return res.status(400).json({ error: "question_id and selected_option (A-D) are required." });
     }
 
-    const att = await Attempt.findById(req.params.id);
+    const att = await Attempt.findOne({ _id: req.params.id, userId: req.user._id });
     if (!att) return res.status(404).json({ error: "Attempt not found." });
     if (att.mode === "exam") {
       return res.status(403).json({ error: "Instant answer check is disabled in strict Exam Mode." });
@@ -211,10 +214,10 @@ router.post("/:id/check", async (req, res, next) => {
 // POST /api/exams/:id/submit
 router.post("/:id/submit", async (req, res, next) => {
   try {
-    const att = await Attempt.findById(req.params.id);
+    const att = await Attempt.findOne({ _id: req.params.id, userId: req.user._id });
     if (!att) return res.status(404).json({ error: "Attempt not found." });
     if (att.status === "submitted") {
-      return res.json(await buildAttemptDetail(att._id));
+      return res.json(await buildAttemptDetail(att._id, req.user._id));
     }
 
     const answersPayload = req.body?.answers || {};
@@ -271,9 +274,9 @@ router.post("/:id/submit", async (req, res, next) => {
     att.timeTakenSeconds = timeTaken;
     att.submittedAt = new Date();
     await att.save();
-    await recordActivity({ examsSubmitted: 1, secondsSpent: timeTaken });
+    await recordActivity(req.user._id, { examsSubmitted: 1, secondsSpent: timeTaken });
 
-    return res.json(await buildAttemptDetail(att._id));
+    return res.json(await buildAttemptDetail(att._id, req.user._id));
   } catch (err) {
     return next(err);
   }

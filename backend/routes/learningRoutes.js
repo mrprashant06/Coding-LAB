@@ -7,16 +7,18 @@ const CodingProblem = require("../models/CodingProblem");
 const CodingSubmission = require("../models/CodingSubmission");
 const Attempt = require("../models/Attempt");
 const Bookmark = require("../models/Bookmark");
+const { requireAuth, optionalAuth } = require("../middleware/authMiddleware");
 const { recordActivity, computeStreak, evaluateAchievements, ACHIEVEMENT_DEFS } = require("../services/activityService");
 
 const router = express.Router();
 
-// GET /api/learning/paths
-router.get("/paths", async (_req, res, next) => {
+// GET /api/learning/paths (public structure; personalized completion flags when signed in)
+router.get("/paths", optionalAuth, async (req, res, next) => {
   try {
+    const uid = req.user?._id || null;
     const [paths, progresses] = await Promise.all([
       LearningPath.find().sort({ language: 1 }).lean(),
-      LearningProgress.find().lean(),
+      uid ? LearningProgress.find({ userId: uid }).lean() : Promise.resolve([]),
     ]);
     const progMap = new Map(progresses.map((p) => [p.pathSlug, p]));
 
@@ -50,8 +52,8 @@ router.get("/paths", async (_req, res, next) => {
   }
 });
 
-// POST /api/learning/paths/:slug/toggle
-router.post("/paths/:slug/toggle", async (req, res, next) => {
+// POST /api/learning/paths/:slug/toggle (authenticated)
+router.post("/paths/:slug/toggle", requireAuth, async (req, res, next) => {
   try {
     const moduleId = String(req.body?.moduleId || "").trim();
     if (!moduleId) return res.status(400).json({ error: "moduleId is required." });
@@ -62,8 +64,8 @@ router.post("/paths/:slug/toggle", async (req, res, next) => {
       return res.status(404).json({ error: "Module not found in learning path." });
     }
 
-    let prog = await LearningProgress.findOne({ pathSlug: lp.slug });
-    if (!prog) prog = new LearningProgress({ pathSlug: lp.slug, completedModuleIds: [] });
+    let prog = await LearningProgress.findOne({ userId: req.user._id, pathSlug: lp.slug });
+    if (!prog) prog = new LearningProgress({ userId: req.user._id, pathSlug: lp.slug, completedModuleIds: [] });
 
     const idx = prog.completedModuleIds.indexOf(moduleId);
     let completed = false;
@@ -73,7 +75,7 @@ router.post("/paths/:slug/toggle", async (req, res, next) => {
       prog.completedModuleIds.push(moduleId);
       prog.lastModuleId = moduleId;
       completed = true;
-      await recordActivity({ lessonsCompleted: 1 });
+      await recordActivity(req.user._id, { lessonsCompleted: 1 });
     }
     await prog.save();
 
@@ -90,11 +92,11 @@ router.post("/paths/:slug/toggle", async (req, res, next) => {
   }
 });
 
-// GET /api/learning/achievements
-router.get("/achievements", async (_req, res, next) => {
+// GET /api/learning/achievements (authenticated)
+router.get("/achievements", requireAuth, async (req, res, next) => {
   try {
-    await evaluateAchievements();
-    const unlocked = await Achievement.find().lean();
+    await evaluateAchievements(req.user._id);
+    const unlocked = await Achievement.find({ userId: req.user._id }).lean();
     const map = new Map(unlocked.map((a) => [a.key, a.unlockedAt]));
     res.json({
       unlocked_count: unlocked.length,
@@ -110,27 +112,28 @@ router.get("/achievements", async (_req, res, next) => {
   }
 });
 
-// GET /api/learning/dashboard — unified real developer activity summary
-router.get("/dashboard", async (_req, res, next) => {
+// GET /api/learning/dashboard (authenticated — real per-user activity & recommendations)
+router.get("/dashboard", requireAuth, async (req, res, next) => {
   try {
+    const uid = req.user._id;
     const [streak, activities, distinctSolved, recentSubs, lastExam, bookmarksCnt, unattemptedProblems] =
       await Promise.all([
-        computeStreak(),
-        UserActivity.find().lean(),
+        computeStreak(uid),
+        UserActivity.find({ userId: uid }).lean(),
         CodingSubmission.aggregate([
-          { $match: { status: "Accepted", mode: "submit", problemUid: { $ne: "PLAYGROUND" } } },
+          { $match: { userId: uid, status: "Accepted", mode: "submit", problemUid: { $ne: "PLAYGROUND" } } },
           { $group: { _id: "$problemUid" } },
         ]),
-        CodingSubmission.find({ mode: "submit" }).sort({ createdAt: -1 }).limit(5).select("-code").lean(),
-        Attempt.findOne({ status: "submitted" }).sort({ createdAt: -1 }).select("presetName score maxScore accuracy submittedAt").lean(),
-        Bookmark.countDocuments(),
+        CodingSubmission.find({ userId: uid, mode: "submit" }).sort({ createdAt: -1 }).limit(5).select("-code").lean(),
+        Attempt.findOne({ userId: uid, status: "submitted" }).sort({ createdAt: -1 }).select("presetName score maxScore accuracy submittedAt").lean(),
+        Bookmark.countDocuments({ userId: uid }),
         CodingProblem.find().select("uid slug title language difficulty topic").sort({ uid: 1 }).limit(6).lean(),
       ]);
 
     const solvedUids = new Set(distinctSolved.map((r) => r._id));
     const totalSqlQueries = activities.reduce((s, r) => s + (r.sqlQueriesRun || 0), 0);
     const totalTestsPassed = await CodingSubmission.aggregate([
-      { $match: { mode: "submit" } },
+      { $match: { userId: uid, mode: "submit" } },
       { $group: { _id: null, passed: { $sum: "$passedCount" } } },
     ]);
 

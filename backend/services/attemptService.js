@@ -3,8 +3,9 @@ const Attempt = require("../models/Attempt");
 const Bookmark = require("../models/Bookmark");
 const { SUBJECT_ORDER } = require("../config/presets");
 
-async function getBookmarkedIdSet() {
-  const docs = await Bookmark.find({}, { questionId: 1 }).lean();
+async function getBookmarkedIdSet(userId) {
+  if (!userId) return new Set();
+  const docs = await Bookmark.find({ userId }, { questionId: 1 }).lean();
   return new Set(docs.map((d) => String(d.questionId)));
 }
 
@@ -82,14 +83,15 @@ async function selectQuestionsForBlueprint(blueprint, { preferHard = false, diff
   return selected;
 }
 
-async function buildAttemptDetail(attemptId) {
-  const att = await Attempt.findById(attemptId);
+async function buildAttemptDetail(attemptId, userId = null) {
+  const filter = userId ? { _id: attemptId, userId } : { _id: attemptId };
+  const att = await Attempt.findOne(filter);
   if (!att) return null;
 
   const qDocs = await Question.find({ _id: { $in: att.questionOrder } });
   const qMap = new Map(qDocs.map((q) => [String(q._id), q]));
   const ansMap = new Map(att.answers.map((a) => [String(a.questionId), a]));
-  const bSet = await getBookmarkedIdSet();
+  const bSet = await getBookmarkedIdSet(att.userId);
 
   const bySubject = new Map();
   const byTopic = new Map();

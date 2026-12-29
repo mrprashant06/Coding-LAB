@@ -2,6 +2,7 @@ const express = require("express");
 const CodingProblem = require("../models/CodingProblem");
 const CodingSubmission = require("../models/CodingSubmission");
 const SqlDataset = require("../models/SqlDataset");
+const { optionalAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -9,9 +10,10 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function getStatusMap() {
+async function getStatusMap(userId) {
+  if (!userId) return new Map();
   const rows = await CodingSubmission.aggregate([
-    { $match: { problemId: { $ne: null }, mode: "submit" } },
+    { $match: { userId, problemId: { $ne: null }, mode: "submit" } },
     {
       $group: {
         _id: "$problemId",
@@ -29,7 +31,7 @@ async function getStatusMap() {
 }
 
 // GET /api/coding/problems
-router.get("/problems", async (req, res, next) => {
+router.get("/problems", optionalAuth, async (req, res, next) => {
   try {
     const filter = {};
     if (req.query.language) filter.language = String(req.query.language).toLowerCase();
@@ -51,7 +53,7 @@ router.get("/problems", async (req, res, next) => {
         .select("-testCases -referenceSolution -explanation -commonMistakes")
         .sort({ uid: 1 })
         .lean(),
-      getStatusMap(),
+      getStatusMap(req.user?._id || null),
     ]);
 
     let items = docs.map((p) => {
@@ -89,7 +91,7 @@ router.get("/problems", async (req, res, next) => {
 });
 
 // GET /api/coding/daily — deterministic daily rotation from real MongoDB problems
-router.get("/daily", async (_req, res, next) => {
+router.get("/daily", optionalAuth, async (req, res, next) => {
   try {
     const all = await CodingProblem.find({ isDailyPool: true })
       .select("-testCases -referenceSolution -explanation -commonMistakes")
@@ -98,7 +100,7 @@ router.get("/daily", async (_req, res, next) => {
     if (!all.length) return res.json({ problem: null });
     const dayNumber = Math.floor(Date.now() / 86_400_000);
     const pick = all[dayNumber % all.length];
-    const statusMap = await getStatusMap();
+    const statusMap = await getStatusMap(req.user?._id || null);
     const st = statusMap.get(String(pick._id)) || { status: "unsolved", attempts: 0 };
     return res.json({
       date: new Date().toISOString().slice(0, 10),
@@ -132,14 +134,16 @@ router.get("/datasets", async (_req, res, next) => {
 });
 
 // GET /api/coding/problems/:slugOrUid — hides hidden tests & reference solution until authorized reveal/accept
-router.get("/problems/:slugOrUid", async (req, res, next) => {
+router.get("/problems/:slugOrUid", optionalAuth, async (req, res, next) => {
   try {
     const key = req.params.slugOrUid;
     const p = await CodingProblem.findOne({ $or: [{ slug: key }, { uid: key }] }).lean();
     if (!p) return res.status(404).json({ error: "Coding problem not found." });
 
     const [solved, dataset] = await Promise.all([
-      CodingSubmission.exists({ problemId: p._id, status: "Accepted", mode: "submit" }),
+      req.user?._id
+        ? CodingSubmission.exists({ userId: req.user._id, problemId: p._id, status: "Accepted", mode: "submit" })
+        : Promise.resolve(false),
       p.datasetId ? SqlDataset.findOne({ datasetId: p.datasetId }).lean() : null,
     ]);
 

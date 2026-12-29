@@ -1,19 +1,22 @@
 const express = require("express");
 const Attempt = require("../models/Attempt");
 const { SUBJECT_ORDER } = require("../config/presets");
+const { requireAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
+router.use(requireAuth);
 
-// GET /api/analytics — powered by MongoDB aggregation pipelines
-router.get("/", async (_req, res, next) => {
+// GET /api/analytics — user-scoped MongoDB aggregation pipelines
+router.get("/", async (req, res, next) => {
   try {
+    const uid = req.user._id;
     const [attempts, subjAgg, topicAgg] = await Promise.all([
-      Attempt.find({ status: "submitted" })
+      Attempt.find({ userId: uid, status: "submitted" })
         .sort({ createdAt: 1 })
         .select("presetName mode score maxScore accuracy correctCount wrongCount unansweredCount totalQuestions timeTakenSeconds submittedAt")
         .lean(),
       Attempt.aggregate([
-        { $match: { status: "submitted" } },
+        { $match: { userId: uid, status: "submitted" } },
         { $unwind: "$answers" },
         {
           $lookup: {
@@ -40,7 +43,7 @@ router.get("/", async (_req, res, next) => {
         },
       ]),
       Attempt.aggregate([
-        { $match: { status: "submitted" } },
+        { $match: { userId: uid, status: "submitted" } },
         { $unwind: "$answers" },
         { $match: { "answers.selectedOption": { $ne: null } } },
         {

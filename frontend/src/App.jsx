@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "./api/client";
+import { apiFetch, setAccessToken, setOnSessionExpired, tryRestoreSession } from "./api/client";
 import Sidebar from "./components/Sidebar";
 import DashboardView from "./components/DashboardView";
 import LobbyView from "./components/LobbyView";
@@ -13,10 +13,36 @@ import BookmarksView from "./components/BookmarksView";
 import AnalyticsView from "./components/AnalyticsView";
 import StrategyView from "./components/StrategyView";
 import QuestionBankView from "./components/QuestionBankView";
+import LoginView from "./components/auth/LoginView";
+import RegisterView from "./components/auth/RegisterView";
+import VerifyOtpView from "./components/auth/VerifyOtpView";
+import { ForgotPasswordView, ResetPasswordView } from "./components/auth/ForgotResetViews";
+import ProfileView from "./components/auth/ProfileView";
 import Modal from "./components/Modal";
 import ToastContainer from "./components/ToastContainer";
-import { IconBookmark, IconMenu, IconMoon, IconSearch, IconSun } from "./components/Icons";
+import {
+  IconBookmark,
+  IconLogOut,
+  IconMenu,
+  IconMoon,
+  IconSearch,
+  IconSettings,
+  IconSun,
+  IconUser,
+} from "./components/Icons";
 import { LETTERS, renderRichText } from "./utils/format";
+
+const PROTECTED_VIEWS = new Set([
+  "bookmarks",
+  "analytics",
+  "history",
+  "coding-history",
+  "achievements",
+  "profile",
+  "security",
+  "exam",
+  "results",
+]);
 
 function getInitialTheme() {
   try {
@@ -37,6 +63,14 @@ export default function App() {
   );
   const [view, setView] = useState("dashboard");
   const [viewLoading, setViewLoading] = useState(false);
+
+  // Auth state (access token held strictly in client memory inside api/client.js)
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState(null);
+  const [pendingView, setPendingView] = useState(null);
+  const [authFlow, setAuthFlow] = useState({ email: "", expiryMinutes: 5, cooldownSeconds: 60, message: "", resetToken: "" });
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+
   const [meta, setMeta] = useState(null);
   const [analytics, setAnalytics] = useState(null);
   const [dash, setDash] = useState(null);
@@ -76,11 +110,29 @@ export default function App() {
   const examRef = useRef(null);
   examRef.current = exam;
   const formRef = useRef(null);
+  const userRef = useRef(null);
+  userRef.current = user;
+  const menuRef = useRef(null);
 
   const addToast = useCallback((msg, kind = "ok") => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, msg, kind }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3200);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3400);
+  }, []);
+
+  const clearPrivateState = useCallback(() => {
+    setAccessToken(null);
+    setUser(null);
+    setAnalytics(null);
+    setDash(null);
+    setHistory([]);
+    setBookmarks([]);
+    setCodingSubmissions([]);
+    setAchievements(null);
+    setExam(null);
+    setPaused(false);
+    setResults(null);
+    setUserMenuOpen(false);
   }, []);
 
   useEffect(() => {
@@ -94,21 +146,66 @@ export default function App() {
     localStorage.setItem("codinglab_sidebar_collapsed", String(sidebarCollapsed));
   }, [sidebarCollapsed]);
 
-  const refreshCore = useCallback(async () => {
-    const [m, a, d, p, dl, ds] = await Promise.all([
+  // Close topbar user dropdown on outside click
+  useEffect(() => {
+    if (!userMenuOpen) return undefined;
+    const onDocClick = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setUserMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [userMenuOpen]);
+
+  // Guard Browser Back button so protected views never render after logout
+  useEffect(() => {
+    const onPopState = () => {
+      const target = window.history.state?.view;
+      if (!target) return;
+      if (PROTECTED_VIEWS.has(target) && !userRef.current) {
+        setView("login");
+      } else {
+        setView(target);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const pushView = useCallback((nextView, replace = false) => {
+    setView(nextView);
+    try {
+      const state = { view: nextView };
+      if (replace) window.history.replaceState(state, "", window.location.pathname);
+      else window.history.pushState(state, "", window.location.pathname);
+    } catch {
+      /* ignore history issues */
+    }
+  }, []);
+
+  const refreshCore = useCallback(async (isAuthedOverride = null) => {
+    const authed = isAuthedOverride !== null ? isAuthedOverride : Boolean(userRef.current);
+    const [m, p, dl, ds] = await Promise.all([
       apiFetch("/api/meta"),
-      apiFetch("/api/analytics"),
-      apiFetch("/api/learning/dashboard"),
       apiFetch("/api/learning/paths"),
       apiFetch("/api/coding/daily"),
       apiFetch("/api/coding/datasets"),
     ]);
     setMeta(m);
-    setAnalytics(a);
-    setDash(d);
     setPaths(p.paths || []);
     setDaily(dl.problem || null);
     setDatasets(ds.datasets || []);
+
+    if (authed) {
+      const [a, d] = await Promise.all([
+        apiFetch("/api/analytics"),
+        apiFetch("/api/learning/dashboard"),
+      ]);
+      setAnalytics(a);
+      setDash(d);
+    } else {
+      setAnalytics(null);
+      setDash(null);
+    }
   }, []);
 
   const refreshRunnerHealth = useCallback(async () => {
@@ -120,9 +217,35 @@ export default function App() {
     }
   }, []);
 
+  // Session expiry callback wired into api/client.js
   useEffect(() => {
-    refreshCore().catch((err) => setBootError(err.message));
-    refreshRunnerHealth();
+    setOnSessionExpired(() => {
+      clearPrivateState();
+      pushView("login", true);
+      addToast("Your session expired. Please sign in again.", "err");
+      refreshCore(false).catch(() => {});
+    });
+    return () => setOnSessionExpired(null);
+  }, [clearPrivateState, pushView, addToast, refreshCore]);
+
+  // Initial boot: restore HttpOnly refresh session if cookie exists, then load core data
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const restored = await tryRestoreSession();
+        if (!active) return;
+        const authedUser = restored?.user || null;
+        if (authedUser) setUser(authedUser);
+        await refreshCore(Boolean(authedUser));
+        refreshRunnerHealth();
+      } catch (err) {
+        if (active) setBootError(err.message);
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    })();
+    return () => { active = false; };
   }, [refreshCore, refreshRunnerHealth]);
 
   const loadBank = useCallback(
@@ -181,6 +304,71 @@ export default function App() {
     setCodingSubmissions(data.submissions || []);
   }, []);
 
+  const requireAuthThen = useCallback(
+    (intendedView = null, msg = "Please sign in to access this feature.") => {
+      if (userRef.current) return true;
+      setPendingView(intendedView);
+      addToast(msg, "err");
+      pushView("login");
+      return false;
+    },
+    [addToast, pushView]
+  );
+
+  const handleAuthSuccess = useCallback(
+    async (res) => {
+      setAccessToken(res.access_token);
+      setUser(res.user);
+      userRef.current = res.user;
+      addToast(res.message || "Signed in to codingLAB!");
+      await refreshCore(true);
+      const dest = pendingView && pendingView !== "login" ? pendingView : "dashboard";
+      setPendingView(null);
+      pushView(dest, true);
+      if (dest === "bookmarks") loadBookmarks().catch(() => {});
+      else if (dest === "analytics" || dest === "history") loadAnalyticsAndHistory().catch(() => {});
+      else if (dest === "achievements") loadAchievements().catch(() => {});
+      else if (dest === "coding-history") loadCodingHistory().catch(() => {});
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    [addToast, refreshCore, pendingView, pushView, loadBookmarks, loadAnalyticsAndHistory, loadAchievements, loadCodingHistory]
+  );
+
+  const performLogout = useCallback(async (allDevices = false) => {
+    try {
+      await apiFetch(allDevices ? "/api/auth/logout-all" : "/api/auth/logout", { method: "POST" }, { skipAuthRefresh: true });
+    } catch {
+      /* always clear client state even if network hiccups */
+    }
+    clearPrivateState();
+    pushView("login", true);
+    await refreshCore(false).catch(() => {});
+    addToast(allDevices ? "All sessions signed out." : "Logged out securely.");
+  }, [clearPrivateState, pushView, refreshCore, addToast]);
+
+  const confirmLogout = useCallback(() => {
+    setUserMenuOpen(false);
+    setModal({
+      title: "Sign out of codingLAB?",
+      body: <p style={{ margin: 0 }}>Your current session will be revoked and private data cleared from this tab.</p>,
+      footer: (
+        <>
+          <button className="btn" type="button" onClick={() => setModal(null)}>Cancel</button>
+          <button
+            className="btn btn-danger"
+            type="button"
+            onClick={() => {
+              setModal(null);
+              performLogout(false);
+            }}
+          >
+            Logout
+          </button>
+        </>
+      ),
+    });
+  }, [performLogout]);
+
   const submitExam = useCallback(
     async (auto = false) => {
       const cur = examRef.current;
@@ -208,18 +396,17 @@ export default function App() {
         setResults(report);
         setExam(null);
         setPaused(false);
-        setView("results");
-        await refreshCore();
+        pushView("results");
+        await refreshCore(true);
         addToast(auto ? "Time is up! Exam auto-submitted." : "Exam submitted! Scorecard ready.");
         window.scrollTo({ top: 0, behavior: "smooth" });
       } catch (err) {
         addToast(err.message, "err");
       }
     },
-    [addToast, refreshCore]
+    [addToast, refreshCore, pushView]
   );
 
-  // Countdown + per-question stopwatch
   useEffect(() => {
     if (view !== "exam" || !exam || paused) return undefined;
     const id = setInterval(() => {
@@ -267,7 +454,7 @@ export default function App() {
       elapsed_seconds: 0,
     });
     setPaused(false);
-    setView("exam");
+    pushView("exam");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -283,9 +470,7 @@ export default function App() {
           ),
           footer: (
             <>
-              <button className="btn" type="button" onClick={() => setModal(null)}>
-                Stay in Exam
-              </button>
+              <button className="btn" type="button" onClick={() => setModal(null)}>Stay in Exam</button>
               <button
                 className="btn btn-danger"
                 type="button"
@@ -310,6 +495,7 @@ export default function App() {
 
   const startPresetForce = async (presetId, modeOverride = null) => {
     setSidebarOpen(false);
+    if (!requireAuthThen("mocks", "Sign in to start timed CBT exams and record your score.")) return;
     try {
       const payload = { preset_id: presetId };
       if (modeOverride) payload.mode = modeOverride;
@@ -322,6 +508,10 @@ export default function App() {
 
   const handleStartPreset = (presetId, modeOverride = null) => {
     setSidebarOpen(false);
+    if (!userRef.current) {
+      requireAuthThen("mocks", "Sign in to launch CBT mock tests and save your scorecard.");
+      return;
+    }
     if (view === "exam" && exam) {
       setModal({
         title: "Switch Exam Preset?",
@@ -348,6 +538,7 @@ export default function App() {
   };
 
   const handleStartCustom = async (custom) => {
+    if (!requireAuthThen("builder", "Sign in to launch a custom CBT test.")) return;
     if (!custom.subjects.length) {
       addToast("Select at least one subject to start.", "err");
       return;
@@ -374,7 +565,11 @@ export default function App() {
 
   const navigateForce = useCallback(
     async (targetView) => {
-      setView(targetView);
+      if (PROTECTED_VIEWS.has(targetView) && !userRef.current) {
+        requireAuthThen(targetView);
+        return;
+      }
+      pushView(targetView);
       const needsLoad = ["bookmarks", "analytics", "history", "bank", "problems", "achievements", "coding-history"].includes(targetView);
       if (needsLoad) setViewLoading(true);
       try {
@@ -392,12 +587,13 @@ export default function App() {
       }
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
-    [refreshCore, loadBookmarks, loadAnalyticsAndHistory, loadBank, bankFilters, loadProblems, loadAchievements, loadCodingHistory, addToast]
+    [requireAuthThen, pushView, refreshCore, loadBookmarks, loadAnalyticsAndHistory, loadBank, bankFilters, loadProblems, loadAchievements, loadCodingHistory, addToast]
   );
 
   const handleNavigate = useCallback(
     (targetView) => {
       setSidebarOpen(false);
+      setUserMenuOpen(false);
       guardLeaveExam(() => navigateForce(targetView));
     },
     [guardLeaveExam, navigateForce]
@@ -409,7 +605,7 @@ export default function App() {
       guardLeaveExam(async () => {
         const next = { language: "", type: "", difficulty: "", status: "", search: "", ...patch };
         setProblemFilters(next);
-        setView("problems");
+        pushView("problems");
         setViewLoading(true);
         try {
           await loadProblems(next);
@@ -421,7 +617,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: "smooth" });
       });
     },
-    [guardLeaveExam, loadProblems, addToast]
+    [guardLeaveExam, pushView, loadProblems, addToast]
   );
 
   const handleOpenProblem = useCallback(
@@ -431,14 +627,14 @@ export default function App() {
         try {
           const full = await apiFetch(`/api/coding/problems/${encodeURIComponent(slugOrUid)}`);
           setActiveProblem(full);
-          setView("workspace");
+          pushView("workspace");
           refreshRunnerHealth();
         } catch (err) {
           addToast(err.message, "err");
         }
       });
     },
-    [guardLeaveExam, refreshRunnerHealth, addToast]
+    [guardLeaveExam, pushView, refreshRunnerHealth, addToast]
   );
 
   const handleOpenPlayground = useCallback(
@@ -447,11 +643,11 @@ export default function App() {
       guardLeaveExam(() => {
         setActiveProblem(null);
         setPlaygroundLang(lang);
-        setView("workspace");
+        pushView("workspace");
         refreshRunnerHealth();
       });
     },
-    [guardLeaveExam, refreshRunnerHealth]
+    [guardLeaveExam, pushView, refreshRunnerHealth]
   );
 
   const handleOpenDaily = useCallback(() => {
@@ -461,17 +657,18 @@ export default function App() {
 
   const handleToggleModule = useCallback(
     async (slug, moduleId) => {
+      if (!requireAuthThen("paths", "Sign in to track your learning path progress.")) return;
       try {
         await apiFetch(`/api/learning/paths/${slug}/toggle`, {
           method: "POST",
           body: JSON.stringify({ moduleId }),
         });
-        await refreshCore();
+        await refreshCore(true);
       } catch (err) {
         addToast(err.message, "err");
       }
     },
-    [refreshCore, addToast]
+    [requireAuthThen, refreshCore, addToast]
   );
 
   const handleStartSubjectFromPath = (subj) => {
@@ -582,38 +779,18 @@ export default function App() {
       title: "Submit Test?",
       body: (
         <>
-          <p style={{ marginTop: 0 }}>
-            Ready to submit <strong>{cur.preset_name}</strong> and view your scorecard?
-          </p>
+          <p style={{ marginTop: 0 }}>Ready to submit <strong>{cur.preset_name}</strong> and view your scorecard?</p>
           <section className="metrics-strip" style={{ gridTemplateColumns: "repeat(3, 1fr)", marginTop: 12, marginBottom: 0 }}>
-            <div className="metric-cell">
-              <span className="metric-lbl">Answered</span>
-              <span className="metric-val" style={{ color: "var(--fg-green)" }}>{ans}</span>
-            </div>
-            <div className="metric-cell">
-              <span className="metric-lbl">Unanswered</span>
-              <span className="metric-val" style={{ color: "var(--fg-red)" }}>{blank}</span>
-            </div>
-            <div className="metric-cell">
-              <span className="metric-lbl">Marked</span>
-              <span className="metric-val" style={{ color: "var(--fg-violet)" }}>{marked}</span>
-            </div>
+            <div className="metric-cell"><span className="metric-lbl">Answered</span><span className="metric-val" style={{ color: "var(--fg-green)" }}>{ans}</span></div>
+            <div className="metric-cell"><span className="metric-lbl">Unanswered</span><span className="metric-val" style={{ color: "var(--fg-red)" }}>{blank}</span></div>
+            <div className="metric-cell"><span className="metric-lbl">Marked</span><span className="metric-val" style={{ color: "var(--fg-violet)" }}>{marked}</span></div>
           </section>
         </>
       ),
       footer: (
         <>
           <button className="btn" type="button" onClick={() => setModal(null)}>Continue Exam</button>
-          <button
-            className="btn btn-success"
-            type="button"
-            onClick={() => {
-              setModal(null);
-              submitExam(false);
-            }}
-          >
-            Confirm Submit
-          </button>
+          <button className="btn btn-success" type="button" onClick={() => { setModal(null); submitExam(false); }}>Confirm Submit</button>
         </>
       ),
     });
@@ -637,12 +814,7 @@ export default function App() {
         body: JSON.stringify({ question_id: q.id }),
       });
       setExam((prev) =>
-        prev
-          ? {
-              ...prev,
-              meta: { ...prev.meta, [q.id]: { ...prev.meta[q.id], hint_used: true, hint_text: res.hint } },
-            }
-          : prev
+        prev ? { ...prev, meta: { ...prev.meta, [q.id]: { ...prev.meta[q.id], hint_used: true, hint_text: res.hint } } } : prev
       );
     } catch (err) {
       addToast(err.message, "err");
@@ -660,11 +832,7 @@ export default function App() {
     try {
       const res = await apiFetch(`/api/exams/${exam.attempt_id}/check`, {
         method: "POST",
-        body: JSON.stringify({
-          question_id: q.id,
-          selected_option: sel,
-          time_spent_seconds: exam.meta[q.id].time_spent_seconds,
-        }),
+        body: JSON.stringify({ question_id: q.id, selected_option: sel, time_spent_seconds: exam.meta[q.id].time_spent_seconds }),
       });
       setExam((prev) =>
         prev ? { ...prev, meta: { ...prev.meta, [q.id]: { ...prev.meta[q.id], checked: res } } } : prev
@@ -676,6 +844,7 @@ export default function App() {
 
   const toggleBookmark = useCallback(
     async (qid) => {
+      if (!requireAuthThen(view, "Sign in to save bookmarks to your account.")) return;
       try {
         const res = await apiFetch("/api/bookmarks/toggle", {
           method: "POST",
@@ -683,14 +852,10 @@ export default function App() {
         });
         setMeta((prev) => (prev ? { ...prev, bookmarks_count: res.count } : prev));
         setExam((prev) =>
-          prev
-            ? { ...prev, questions: prev.questions.map((q) => (q.id === qid ? { ...q, bookmarked: res.bookmarked } : q)) }
-            : prev
+          prev ? { ...prev, questions: prev.questions.map((q) => (q.id === qid ? { ...q, bookmarked: res.bookmarked } : q)) } : prev
         );
         setResults((prev) =>
-          prev
-            ? { ...prev, review: prev.review.map((q) => (q.id === qid ? { ...q, bookmarked: res.bookmarked } : q)) }
-            : prev
+          prev ? { ...prev, review: prev.review.map((q) => (q.id === qid ? { ...q, bookmarked: res.bookmarked } : q)) } : prev
         );
         setBankQuestions((prev) => prev.map((q) => (q.id === qid ? { ...q, bookmarked: res.bookmarked } : q)));
         if (!res.bookmarked) setBookmarks((prev) => prev.filter((q) => q.id !== qid));
@@ -699,7 +864,7 @@ export default function App() {
         addToast(err.message, "err");
       }
     },
-    [addToast]
+    [requireAuthThen, view, addToast]
   );
 
   const handleReattemptWrong = async (attemptId) => {
@@ -716,7 +881,7 @@ export default function App() {
     try {
       const report = await apiFetch(`/api/attempts/${attemptId}`);
       setResults(report);
-      setView("results");
+      pushView("results");
     } catch (err) {
       addToast(err.message, "err");
     }
@@ -727,33 +892,14 @@ export default function App() {
     setModal({
       title: `Question Paper Overview (${exam.questions.length} Qs)`,
       body: exam.questions.map((q, idx) => (
-        <div
-          key={q.id}
-          style={{
-            padding: "9px 0",
-            borderBottom: "1px solid var(--border-subtle)",
-            display: "flex",
-            gap: 10,
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-          }}
-        >
+        <div key={q.id} style={{ padding: "9px 0", borderBottom: "1px solid var(--border-subtle)", display: "flex", gap: 10, justifyContent: "space-between", alignItems: "flex-start" }}>
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 11.2, color: "var(--text-muted)", marginBottom: 3 }}>
               <strong>{`Q${idx + 1}`}</strong> · {q.subject} · {q.topic} · {q.difficulty} · [{getStatus(q).replace("-", " ")}]
             </div>
             <div style={{ fontSize: 13 }}>{renderRichText(q.prompt)}</div>
           </div>
-          <button
-            className="btn btn-sm"
-            type="button"
-            onClick={() => {
-              setModal(null);
-              jumpQuestion(idx);
-            }}
-          >
-            Jump
-          </button>
+          <button className="btn btn-sm" type="button" onClick={() => { setModal(null); jumpQuestion(idx); }}>Jump</button>
         </div>
       )),
     });
@@ -766,29 +912,14 @@ export default function App() {
       body: (
         <>
           <ul style={{ marginTop: 0, lineHeight: 1.75, paddingLeft: 20, color: "var(--text-secondary)" }}>
-            <li>
-              <strong style={{ color: "var(--text-main)" }}>Mode:</strong> {exam.mode.toUpperCase()}{" "}
-              {exam.mode === "exam" ? "(Strict CBT — answers hidden until submission)" : "(Hints & instant check enabled)"}
-            </li>
-            <li>
-              <strong style={{ color: "var(--text-main)" }}>Marking Scheme:</strong>{" "}
-              {exam.weighted
-                ? "GATE Weighted (+1 / −0.33 and +2 / −0.67)"
-                : `+${exam.marks_correct} correct / −${exam.marks_wrong} wrong / 0 skipped`}
-            </li>
-            <li>
-              <strong style={{ color: "var(--text-main)" }}>Timer:</strong>{" "}
-              {exam.duration_seconds > 0
-                ? `${Math.round(exam.duration_seconds / 60)} minutes — auto-submits at 00:00`
-                : "Untimed session"}
-            </li>
+            <li><strong style={{ color: "var(--text-main)" }}>Mode:</strong> {exam.mode.toUpperCase()} {exam.mode === "exam" ? "(Strict CBT — answers hidden until submission)" : "(Hints & instant check enabled)"}</li>
+            <li><strong style={{ color: "var(--text-main)" }}>Marking Scheme:</strong> {exam.weighted ? "GATE Weighted (+1 / −0.33 and +2 / −0.67)" : `+${exam.marks_correct} correct / −${exam.marks_wrong} wrong / 0 skipped`}</li>
+            <li><strong style={{ color: "var(--text-main)" }}>Timer:</strong> {exam.duration_seconds > 0 ? `${Math.round(exam.duration_seconds / 60)} minutes — auto-submits at 00:00` : "Untimed session"}</li>
           </ul>
           <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border)", borderRadius: 6, padding: 12, fontSize: 12.6 }}>
             <strong>Keyboard Shortcuts</strong>
             <div style={{ marginTop: 6, color: "var(--text-secondary)", lineHeight: 1.9 }}>
-              <kbd>1</kbd>–<kbd>4</kbd> Select option A–D · <kbd>N</kbd>/<kbd>→</kbd> Save &amp; Next ·{" "}
-              <kbd>P</kbd>/<kbd>←</kbd> Previous · <kbd>M</kbd> Mark &amp; Next ·{" "}
-              <kbd>C</kbd> Clear · <kbd>B</kbd> Bookmark · <kbd>H</kbd> Hint
+              <kbd>1</kbd>–<kbd>4</kbd> Select option A–D · <kbd>N</kbd>/<kbd>→</kbd> Save &amp; Next · <kbd>P</kbd>/<kbd>←</kbd> Previous · <kbd>M</kbd> Mark &amp; Next · <kbd>C</kbd> Clear · <kbd>B</kbd> Bookmark · <kbd>H</kbd> Hint
             </div>
           </div>
         </>
@@ -808,14 +939,7 @@ export default function App() {
       answer: fd.get("answer"),
       prompt: fd.get("prompt"),
       code: fd.get("code"),
-      code_lang:
-        subj === "MySQL"
-          ? "sql"
-          : subj.includes("Java")
-            ? "java"
-            : subj === "TypeScript"
-              ? "typescript"
-              : "javascript",
+      code_lang: subj === "MySQL" ? "sql" : subj.includes("Java") ? "java" : subj === "TypeScript" ? "typescript" : "javascript",
       options: [fd.get("optA"), fd.get("optB"), fd.get("optC"), fd.get("optD")],
       explanation: fd.get("explanation"),
       hint: fd.get("hint") || undefined,
@@ -833,37 +957,24 @@ export default function App() {
   };
 
   const openAddQuestionModal = () => {
+    if (!requireAuthThen("bank", "Sign in to add custom MCQs to your bank.")) return;
     setModal({
       title: "Add Custom MCQ",
       body: (
         <form ref={formRef} style={{ display: "flex", flexDirection: "column", gap: 11 }}>
           <div className="form-grid">
-            <label className="field">
-              Subject
+            <label className="field">Subject
               <select name="subject" defaultValue="MySQL">
-                <option>MySQL</option>
-                <option>Core Java</option>
-                <option>Advanced Java</option>
-                <option>JavaScript</option>
-                <option>TypeScript</option>
-                <option>Web Basics</option>
-                <option>Aptitude</option>
+                <option>MySQL</option><option>Core Java</option><option>Advanced Java</option>
+                <option>JavaScript</option><option>TypeScript</option><option>Web Basics</option><option>Aptitude</option>
               </select>
             </label>
             <label className="field">Topic <input type="text" name="topic" required placeholder="e.g. Indexing" /></label>
-            <label className="field">
-              Difficulty
-              <select name="difficulty" defaultValue="Medium">
-                <option>Easy</option>
-                <option>Medium</option>
-                <option>Hard</option>
-              </select>
+            <label className="field">Difficulty
+              <select name="difficulty" defaultValue="Medium"><option>Easy</option><option>Medium</option><option>Hard</option></select>
             </label>
-            <label className="field">
-              Correct Answer
-              <select name="answer" defaultValue="A">
-                {LETTERS.map((l) => <option key={l}>{l}</option>)}
-              </select>
+            <label className="field">Correct Answer
+              <select name="answer" defaultValue="A">{LETTERS.map((l) => <option key={l}>{l}</option>)}</select>
             </label>
           </div>
           <label className="field">Question Prompt <textarea name="prompt" required placeholder="Write your MCQ question…" /></label>
@@ -901,7 +1012,6 @@ export default function App() {
     }
   };
 
-  // Global shortcuts (Ctrl+K quick search + CBT shortcuts during active exam)
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -914,9 +1024,8 @@ export default function App() {
       if (modal) return;
       const k = e.key.toLowerCase();
       if (["1", "2", "3", "4"].includes(k)) selectOption(LETTERS[Number(k) - 1]);
-      else if (k === "b" && !e.ctrlKey && !e.metaKey) {
-        toggleBookmark(examRef.current.questions[examRef.current.currentIndex].id);
-      } else if (k === "c" && !e.ctrlKey && !e.metaKey) clearResponse();
+      else if (k === "b" && !e.ctrlKey && !e.metaKey) toggleBookmark(examRef.current.questions[examRef.current.currentIndex].id);
+      else if (k === "c" && !e.ctrlKey && !e.metaKey) clearResponse();
       else if (k === "arrowright" || k === "n") saveAndNext();
       else if (k === "arrowleft" || k === "p") jumpQuestion(examRef.current.currentIndex - 1);
       else if (k === "m") toggleMarkNext();
@@ -926,8 +1035,10 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [view, modal, handleNavigate, selectOption, toggleBookmark, clearResponse, saveAndNext, jumpQuestion, toggleMarkNext, revealHint]);
 
+  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+
   // Boot loading state
-  if (!meta && !bootError) {
+  if ((!authReady || !meta) && !bootError) {
     return (
       <div className="boot-screen">
         <div className="boot-inner">
@@ -936,6 +1047,107 @@ export default function App() {
           <span>Connecting to MongoDB &amp; workspace services…</span>
         </div>
       </div>
+    );
+  }
+
+  // Standalone Auth Pages (Login, Register, Verify Email OTP, Forgot & Reset Password)
+  if (view === "login") {
+    return (
+      <>
+        <LoginView
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          smtpConfigured={meta?.smtp_configured}
+          prefillEmail={authFlow.email}
+          onBackExplore={() => pushView("dashboard")}
+          onGoRegister={() => pushView("register")}
+          onGoForgot={(email) => { setAuthFlow((f) => ({ ...f, email })); pushView("forgot"); }}
+          onGoVerifyEmail={(email) => { setAuthFlow((f) => ({ ...f, email })); pushView("verify-email"); }}
+          onAuthSuccess={handleAuthSuccess}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
+    );
+  }
+
+  if (view === "register") {
+    return (
+      <>
+        <RegisterView
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          smtpConfigured={meta?.smtp_configured}
+          onBackExplore={() => pushView("dashboard")}
+          onGoLogin={() => pushView("login")}
+          onRegistered={({ email, expiryMinutes, cooldownSeconds, message }) => {
+            setAuthFlow({ email, expiryMinutes, cooldownSeconds, message, resetToken: "" });
+            pushView("verify-email");
+          }}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
+    );
+  }
+
+  if (view === "verify-email") {
+    return (
+      <>
+        <VerifyOtpView
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          smtpConfigured={meta?.smtp_configured}
+          email={authFlow.email}
+          initialExpiryMinutes={authFlow.expiryMinutes}
+          initialCooldownSeconds={authFlow.cooldownSeconds}
+          initialMessage={authFlow.message}
+          onBackExplore={() => pushView("dashboard")}
+          onGoLogin={() => pushView("login")}
+          onVerified={handleAuthSuccess}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
+    );
+  }
+
+  if (view === "forgot") {
+    return (
+      <>
+        <ForgotPasswordView
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          smtpConfigured={meta?.smtp_configured}
+          prefillEmail={authFlow.email}
+          onBackExplore={() => pushView("dashboard")}
+          onGoLogin={() => pushView("login")}
+          onResetTokenReady={({ email, resetToken }) => {
+            setAuthFlow((f) => ({ ...f, email, resetToken }));
+            pushView("reset-password");
+          }}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
+    );
+  }
+
+  if (view === "reset-password") {
+    return (
+      <>
+        <ResetPasswordView
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          email={authFlow.email}
+          resetToken={authFlow.resetToken}
+          onBackExplore={() => pushView("dashboard")}
+          onGoLogin={() => pushView("login")}
+          onGoForgot={(email) => { setAuthFlow((f) => ({ ...f, email, resetToken: "" })); pushView("forgot"); }}
+          onResetComplete={() => {
+            clearPrivateState();
+            setAuthFlow((f) => ({ ...f, resetToken: "" }));
+            addToast("Password reset successful. Sign in with your new password.");
+          }}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
     );
   }
 
@@ -956,6 +1168,8 @@ export default function App() {
     achievements: "Achievements",
     strategy: "Weak Topics & Strategy",
     bank: "Question Bank",
+    profile: "Account Profile",
+    security: "Security Settings",
   };
 
   const sidebarActiveView =
@@ -977,6 +1191,7 @@ export default function App() {
     <div className="app-shell">
       <Sidebar
         meta={meta}
+        user={user}
         view={sidebarActiveView}
         theme={theme}
         open={sidebarOpen}
@@ -988,17 +1203,14 @@ export default function App() {
         onOpenPlayground={handleOpenPlayground}
         onOpenDaily={handleOpenDaily}
         onStartPreset={handleStartPreset}
+        onOpenAuth={(target) => { setSidebarOpen(false); pushView(target); }}
+        onLogout={confirmLogout}
       />
 
       <div className={`main-wrap ${sidebarCollapsed ? "collapsed" : ""}`}>
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="icon-btn mobile-only"
-              type="button"
-              title="Open menu"
-              onClick={() => setSidebarOpen(true)}
-            >
+            <button className="icon-btn mobile-only" type="button" title="Open menu" onClick={() => setSidebarOpen(true)}>
               <IconMenu size={16} />
             </button>
             <img src="/logo-icon.svg" alt="" className="brand-icon mobile-only" style={{ width: 24, height: 24 }} aria-hidden="true" />
@@ -1010,12 +1222,7 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
-            <button
-              className="cmd-btn"
-              type="button"
-              title="Quick jump to Question Bank (Ctrl+K)"
-              onClick={() => handleNavigate("bank")}
-            >
+            <button className="cmd-btn" type="button" title="Quick jump to Question Bank (Ctrl+K)" onClick={() => handleNavigate("bank")}>
               <IconSearch size={13} />
               <span>Search MCQs…</span>
               <kbd>Ctrl K</kbd>
@@ -1023,35 +1230,58 @@ export default function App() {
 
             <span
               className="runner-pill"
-              title={
-                runnerStatus.connected
-                  ? "Isolated compiler runner online at http://127.0.0.1:5055"
-                  : "Runner service unreachable — run start.bat or npm run start:runner"
-              }
+              title={runnerStatus.connected ? "Isolated compiler runner online at http://127.0.0.1:5055" : "Runner service unreachable — run start.bat or npm run start:runner"}
             >
               <span className={`dot ${runnerStatus.connected ? "ok" : "off"}`} />
               {runnerStatus.connected ? "Runner OK" : "Runner Offline"}
             </span>
 
-            <button
-              className="icon-btn with-count"
-              type="button"
-              title="View bookmarks"
-              onClick={() => handleNavigate("bookmarks")}
-            >
-              <IconBookmark size={14} filled={Boolean(meta?.bookmarks_count)} />
-              <span>{meta?.bookmarks_count || 0}</span>
-            </button>
+            {user && (
+              <button className="icon-btn with-count" type="button" title="View bookmarks" onClick={() => handleNavigate("bookmarks")}>
+                <IconBookmark size={14} filled={Boolean(meta?.bookmarks_count)} />
+                <span>{meta?.bookmarks_count || 0}</span>
+              </button>
+            )}
 
-            <button
-              className="icon-btn"
-              type="button"
-              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-              aria-label="Toggle color theme"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            >
+            <button className="icon-btn" type="button" title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"} aria-label="Toggle color theme" onClick={toggleTheme}>
               {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
             </button>
+
+            {user ? (
+              <div className="user-menu-wrap" ref={menuRef}>
+                <button
+                  type="button"
+                  className="user-trigger"
+                  aria-expanded={userMenuOpen}
+                  onClick={() => setUserMenuOpen((o) => !o)}
+                >
+                  <span className="avatar-sm">{user.initials || "CL"}</span>
+                  <span className="desktop-only">{user.name.split(" ")[0]}</span>
+                </button>
+                {userMenuOpen && (
+                  <div className="user-dropdown" role="menu">
+                    <div className="user-drop-head">
+                      <div style={{ fontWeight: 700, fontSize: 12.6 }}>{user.name}</div>
+                      <div className="mono" style={{ fontSize: 10.8, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis" }}>{user.email}</div>
+                    </div>
+                    <button type="button" className="user-drop-item" onClick={() => handleNavigate("profile")}>
+                      <IconUser size={14} /> Profile
+                    </button>
+                    <button type="button" className="user-drop-item" onClick={() => handleNavigate("security")}>
+                      <IconSettings size={14} /> Security Settings
+                    </button>
+                    <button type="button" className="user-drop-item danger" onClick={confirmLogout}>
+                      <IconLogOut size={14} /> Logout
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <button className="btn btn-ghost btn-sm" type="button" onClick={() => pushView("login")}>Login</button>
+                <button className="btn btn-primary btn-sm desktop-only" type="button" onClick={() => pushView("register")}>Create Account</button>
+              </>
+            )}
           </div>
         </header>
 
@@ -1076,12 +1306,7 @@ export default function App() {
               onStartPreset={handleStartPreset}
             />
           ) : view === "paths" ? (
-            <LearningPathsView
-              paths={paths}
-              onToggleModule={handleToggleModule}
-              onOpenProblem={handleOpenProblem}
-              onStartSubject={handleStartSubjectFromPath}
-            />
+            <LearningPathsView paths={paths} onToggleModule={handleToggleModule} onOpenProblem={handleOpenProblem} onStartSubject={handleStartSubjectFromPath} />
           ) : view === "mocks" || view === "subjects" || view === "builder" ? (
             <LobbyView
               mode={view}
@@ -1101,9 +1326,7 @@ export default function App() {
                 const next = { ...problemFilters, ...patch };
                 setProblemFilters(next);
                 setViewLoading(true);
-                loadProblems(next)
-                  .catch((err) => addToast(err.message, "err"))
-                  .finally(() => setViewLoading(false));
+                loadProblems(next).catch((err) => addToast(err.message, "err")).finally(() => setViewLoading(false));
               }}
               onOpenProblem={handleOpenProblem}
             />
@@ -1115,10 +1338,32 @@ export default function App() {
               datasets={datasets}
               theme={theme}
               runnerStatus={runnerStatus}
+              isAuthenticated={Boolean(user)}
+              onRequireAuth={() => requireAuthThen("workspace")}
               onBack={() => handleOpenCodingFilter(problemFilters)}
-              onSolved={() => refreshCore().catch(() => {})}
+              onSolved={() => refreshCore(true).catch(() => {})}
               onToast={addToast}
             />
+          ) : view === "profile" || view === "security" ? (
+            user ? (
+              <ProfileView
+                initialTab={view}
+                user={user}
+                dash={dash}
+                analytics={analytics}
+                paths={paths}
+                smtpConfigured={meta?.smtp_configured}
+                onUserUpdated={(updated) => setUser(updated)}
+                onLogout={confirmLogout}
+                onLogoutAll={() => performLogout(true)}
+                onAccountDeleted={() => {
+                  clearPrivateState();
+                  pushView("dashboard", true);
+                  refreshCore(false).catch(() => {});
+                }}
+                onToast={addToast}
+              />
+            ) : null
           ) : view === "achievements" ? (
             <AchievementsView data={achievements} />
           ) : view === "coding-history" ? (
@@ -1141,12 +1386,7 @@ export default function App() {
                   const idx = prev.questions.findIndex((q) => q.subject === sec);
                   if (idx < 0) return { ...prev, activeSection: sec };
                   const q = prev.questions[idx];
-                  return {
-                    ...prev,
-                    activeSection: sec,
-                    currentIndex: idx,
-                    meta: { ...prev.meta, [q.id]: { ...prev.meta[q.id], visited: true } },
-                  };
+                  return { ...prev, activeSection: sec, currentIndex: idx, meta: { ...prev.meta, [q.id]: { ...prev.meta[q.id], visited: true } } };
                 });
               }}
               onSetPaletteFilter={(f) => setExam((prev) => (prev ? { ...prev, paletteFilter: f } : prev))}
@@ -1158,19 +1398,9 @@ export default function App() {
               onPromptSubmit={promptSubmitExam}
             />
           ) : view === "results" && results ? (
-            <ResultsView
-              results={results}
-              onReattemptWrong={handleReattemptWrong}
-              onToggleBookmark={toggleBookmark}
-              onBackLobby={() => handleNavigate("dashboard")}
-            />
+            <ResultsView results={results} onReattemptWrong={handleReattemptWrong} onToggleBookmark={toggleBookmark} onBackLobby={() => handleNavigate("dashboard")} />
           ) : view === "bookmarks" ? (
-            <BookmarksView
-              loading={viewLoading}
-              bookmarks={bookmarks}
-              onToggleBookmark={toggleBookmark}
-              onBackLobby={() => handleNavigate("dashboard")}
-            />
+            <BookmarksView loading={viewLoading} bookmarks={bookmarks} onToggleBookmark={toggleBookmark} onBackLobby={() => handleNavigate("dashboard")} />
           ) : view === "analytics" || view === "history" ? (
             <AnalyticsView
               mode={view}
@@ -1195,27 +1425,18 @@ export default function App() {
                 const next = { ...bankFilters, ...patch };
                 setBankFilters(next);
                 setViewLoading(true);
-                loadBank(next, 1)
-                  .catch((err) => addToast(err.message, "err"))
-                  .finally(() => setViewLoading(false));
+                loadBank(next, 1).catch((err) => addToast(err.message, "err")).finally(() => setViewLoading(false));
               }}
               onPageChange={(nextPage) => {
                 setViewLoading(true);
-                loadBank(bankFilters, nextPage)
-                  .catch((err) => addToast(err.message, "err"))
-                  .finally(() => {
-                    setViewLoading(false);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  });
+                loadBank(bankFilters, nextPage).catch((err) => addToast(err.message, "err")).finally(() => { setViewLoading(false); window.scrollTo({ top: 0, behavior: "smooth" }); });
               }}
               onSearchInput={(val) => setBankFilters((prev) => ({ ...prev, search: val }))}
               onSearchSubmit={(val) => {
                 const next = { ...bankFilters, search: val };
                 setBankFilters(next);
                 setViewLoading(true);
-                loadBank(next, 1)
-                  .catch((err) => addToast(err.message, "err"))
-                  .finally(() => setViewLoading(false));
+                loadBank(next, 1).catch((err) => addToast(err.message, "err")).finally(() => setViewLoading(false));
               }}
               onToggleBookmark={toggleBookmark}
               onOpenAddModal={openAddQuestionModal}
@@ -1228,9 +1449,7 @@ export default function App() {
           <footer className="app-footer">
             <span>© codingLAB · Learn. Practice. Compile. Master.</span>
             <span className="mono">
-              {meta
-                ? `${meta.total_questions} MCQs · ${meta.coding_problems_count || 0} Coding/SQL · ${meta.total_library_count || meta.total_questions}/${meta.target_library_count || 1645} library target`
-                : "Offline"}
+              {meta ? `${meta.total_questions} MCQs · ${meta.coding_problems_count || 0} Coding/SQL · ${meta.total_library_count || meta.total_questions}/${meta.target_library_count || 1645} library target` : "Offline"}
             </span>
           </footer>
         )}

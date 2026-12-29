@@ -5,12 +5,16 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
+const cookieParser = require("cookie-parser");
 
 const { connectDB, disconnectDB } = require("./config/db");
+const { getAllowedOrigins } = require("./config/auth");
 const { seedQuestionsIfEmpty } = require("./services/seedService");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const metaRoutes = require("./routes/metaRoutes");
+const authRoutes = require("./routes/authRoutes");
+const userRoutes = require("./routes/userRoutes");
 const questionRoutes = require("./routes/questionRoutes");
 const examRoutes = require("./routes/examRoutes");
 const attemptRoutes = require("./routes/attemptRoutes");
@@ -22,9 +26,22 @@ const learningRoutes = require("./routes/learningRoutes");
 
 function createApp() {
   const app = express();
+  app.set("trust proxy", 1);
 
+  const allowedOrigins = getAllowedOrigins();
   app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(cors());
+  app.use(
+    cors({
+      origin(origin, cb) {
+        // Allow same-origin / server-to-server / supertest (no Origin header) and allowlisted origins
+        if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+        return cb(new Error("CORS origin not permitted."));
+      },
+      credentials: true,
+      allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],
+    })
+  );
+  app.use(cookieParser());
   app.use(express.json({ limit: "1mb" }));
   if (process.env.NODE_ENV !== "test") {
     app.use(morgan("dev"));
@@ -32,6 +49,8 @@ function createApp() {
 
   // REST API Routes
   app.use("/api", metaRoutes);
+  app.use("/api/auth", authRoutes);
+  app.use("/api/users", userRoutes);
   app.use("/api/questions", questionRoutes);
   app.use("/api/exams", examRoutes);
   app.use("/api/attempts", attemptRoutes);

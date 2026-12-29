@@ -7,6 +7,8 @@ const SqlDataset = require("../models/SqlDataset");
 const LearningPath = require("../models/LearningPath");
 const { getDbMode } = require("../config/db");
 const { SUBJECT_ORDER, PRESETS } = require("../config/presets");
+const { optionalAuth } = require("../middleware/authMiddleware");
+const { isSmtpConfigured } = require("../services/emailService");
 
 const router = express.Router();
 
@@ -37,16 +39,17 @@ router.get("/health", async (_req, res, next) => {
   }
 });
 
-router.get("/meta", async (_req, res, next) => {
+router.get("/meta", optionalAuth, async (req, res, next) => {
   try {
+    const uid = req.user?._id || null;
     const [total, codingTotal, datasetsTotal, pathsTotal, bookmarks, attemptsSubmitted, subjAgg, diffAgg, topicAgg, codingLangAgg] =
       await Promise.all([
         Question.countDocuments(),
         CodingProblem.countDocuments(),
         SqlDataset.countDocuments(),
         LearningPath.countDocuments(),
-        Bookmark.countDocuments(),
-        Attempt.countDocuments({ status: "submitted" }),
+        uid ? Bookmark.countDocuments({ userId: uid }) : Promise.resolve(0),
+        uid ? Attempt.countDocuments({ userId: uid, status: "submitted" }) : Promise.resolve(0),
         Question.aggregate([{ $group: { _id: "$subject", count: { $sum: 1 } } }]),
         Question.aggregate([{ $group: { _id: "$difficulty", count: { $sum: 1 } } }]),
         Question.aggregate([
@@ -83,6 +86,8 @@ router.get("/meta", async (_req, res, next) => {
       coding_by_language: Object.fromEntries(codingLangAgg.map((r) => [r._id, r.count])),
       bookmarks_count: bookmarks,
       attempts_submitted: attemptsSubmitted,
+      authenticated: Boolean(uid),
+      smtp_configured: isSmtpConfigured(),
       db_mode: getDbMode(),
       subjects,
       difficulties,

@@ -2,7 +2,8 @@ const mongoose = require("mongoose");
 
 const achievementSchema = new mongoose.Schema(
   {
-    key: { type: String, required: true, unique: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    key: { type: String, required: true, index: true },
     title: { type: String, required: true },
     description: { type: String, required: true },
     category: { type: String, default: "milestone" },
@@ -10,5 +11,7 @@ const achievementSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+achievementSchema.index({ userId: 1, key: 1 }, { unique: true });
 
 module.exports = mongoose.model("Achievement", achievementSchema);

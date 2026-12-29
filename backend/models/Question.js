@@ -45,6 +45,7 @@ const questionSchema = new mongoose.Schema(
     estimatedSeconds: { type: Number, default: 60 },
     companyTags: { type: [String], default: [] },
     isCustom: { type: Boolean, default: false, index: true },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
   },
   { timestamps: true }
 );

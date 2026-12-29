@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 
 const codingSubmissionSchema = new mongoose.Schema(
   {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     problemId: { type: mongoose.Schema.Types.ObjectId, ref: "CodingProblem", default: null, index: true },
     problemUid: { type: String, default: "PLAYGROUND", index: true },
     problemTitle: { type: String, default: "Code Playground" },

@@ -37,6 +37,8 @@ export default function CodingWorkspaceView({
   datasets = [],
   theme,
   runnerStatus,
+  isAuthenticated = false,
+  onRequireAuth,
   onBack,
   onSolved,
   onToast,
@@ -88,14 +90,15 @@ export default function CodingWorkspaceView({
     return () => clearTimeout(t);
   }, [draftKey, code]);
 
-  // Load submissions when opening Submissions tab
+  // Load submissions when opening Submissions tab (authenticated users only)
   useEffect(() => {
     if (leftTab !== "submissions") return;
+    if (!isAuthenticated) { setSubmissions([]); return; }
     const qs = problem ? `?problemId=${problem.id}` : `?language=${language}&limit=20`;
     apiFetch(`/api/compiler/submissions${qs}`)
       .then((d) => setSubmissions(d.submissions || []))
       .catch(() => setSubmissions([]));
-  }, [leftTab, problem?.id, language]);
+  }, [leftTab, problem?.id, language, isAuthenticated]);
 
   // Resizable split pane
   useEffect(() => {
@@ -141,6 +144,11 @@ export default function CodingWorkspaceView({
 
   const handleSubmit = async () => {
     if (!problem) return handleRun();
+    if (!isAuthenticated) {
+      onToast("Sign in to judge hidden test cases & save submissions.", "err");
+      onRequireAuth?.();
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiFetch("/api/compiler/submit", {
@@ -172,6 +180,11 @@ export default function CodingWorkspaceView({
   };
 
   const handleSave = async () => {
+    if (!isAuthenticated) {
+      onToast("Sign in to save code snapshots to your account.", "err");
+      onRequireAuth?.();
+      return;
+    }
     try {
       await apiFetch("/api/compiler/save", {
         method: "POST",

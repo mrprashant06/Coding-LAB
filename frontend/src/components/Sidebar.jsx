@@ -17,13 +17,16 @@ import {
   IconFlame,
   IconHistory,
   IconLayers,
+  IconLogOut,
   IconSliders,
   IconTerminal,
+  IconUser,
   IconX,
 } from "./Icons";
 
 export default function Sidebar({
   meta,
+  user,
   view,
   theme,
   open,
@@ -35,6 +38,8 @@ export default function Sidebar({
   onOpenPlayground,
   onOpenDaily,
   onStartPreset,
+  onOpenAuth,
+  onLogout,
 }) {
   const [closedGroups, setClosedGroups] = useState({});
   const toggleGroup = (name) => setClosedGroups((prev) => ({ ...prev, [name]: !prev[name] }));
@@ -158,6 +163,38 @@ export default function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
+          {user ? (
+            <div className="sidebar-account">
+              <button
+                type="button"
+                className="sidebar-acct-btn"
+                title={`${user.name} (${user.email})`}
+                onClick={() => onNavigate("profile")}
+              >
+                <span className="avatar-sm">{user.initials || "CL"}</span>
+                <span className="sidebar-acct-name">{user.name}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn sidebar-acct-logout"
+                style={{ width: 26, height: 26 }}
+                title="Logout"
+                onClick={onLogout}
+              >
+                <IconLogOut size={13} />
+              </button>
+            </div>
+          ) : (
+            <button
+              className="btn btn-primary btn-sm"
+              style={{ width: "100%" }}
+              type="button"
+              onClick={() => onOpenAuth("login")}
+            >
+              <IconUser size={13} />
+              {!collapsed && <span>Sign In / Register</span>}
+            </button>
+          )}
           <button
             className="btn btn-ghost btn-sm desktop-only"
             style={{ width: "100%" }}

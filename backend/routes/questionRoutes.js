@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const Question = require("../models/Question");
 const Bookmark = require("../models/Bookmark");
 const { getBookmarkedIdSet } = require("../services/attemptService");
+const { requireAuth, optionalAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -11,8 +12,8 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// GET /api/questions (supports optional page & limit pagination)
-router.get("/", async (req, res, next) => {
+// GET /api/questions (public preview when signed out; includes user's custom MCQs & bookmarks when signed in)
+router.get("/", optionalAuth, async (req, res, next) => {
   try {
     const subject = String(req.query.subject || "").trim();
     const topic = String(req.query.topic || "").trim();
@@ -25,16 +26,22 @@ router.get("/", async (req, res, next) => {
     const page = Math.max(parseInt(req.query.page || "1", 10) || 1, 1);
 
     const filter = {};
+    // Public users only see built-in questions; authenticated users also see their own custom MCQs
+    if (req.user?._id) {
+      filter.$or = [{ isCustom: false }, { createdBy: req.user._id }];
+    } else {
+      filter.isCustom = false;
+    }
     if (subject) filter.subject = subject;
     if (topic) filter.topic = topic;
     if (difficulty) filter.difficulty = difficulty;
     if (qType) filter.questionType = qType;
     if (search) {
       const rx = new RegExp(escapeRegex(search), "i");
-      filter.$or = [{ prompt: rx }, { topic: rx }, { explanation: rx }, { uid: rx }, { tags: rx }];
+      filter.$and = [{ $or: [{ prompt: rx }, { topic: rx }, { explanation: rx }, { uid: rx }, { tags: rx }] }];
     }
 
-    const bSet = await getBookmarkedIdSet();
+    const bSet = await getBookmarkedIdSet(req.user?._id || null);
     if (bookmarkedOnly) {
       filter._id = { $in: [...bSet].map((id) => new mongoose.Types.ObjectId(id)) };
     }
@@ -61,8 +68,8 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-// POST /api/questions
-router.post("/", async (req, res, next) => {
+// POST /api/questions (authenticated users only)
+router.post("/", requireAuth, async (req, res, next) => {
   try {
     const body = req.body || {};
     const subject = String(body.subject || "").trim();
@@ -97,6 +104,7 @@ router.post("/", async (req, res, next) => {
       explanation,
       examTip,
       isCustom: true,
+      createdBy: req.user._id,
     });
 
     return res.status(201).json({
@@ -107,15 +115,18 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-// DELETE /api/questions/:id
-router.delete("/:id", async (req, res, next) => {
+// DELETE /api/questions/:id (only owner can delete their custom question)
+router.delete("/:id", requireAuth, async (req, res, next) => {
   try {
     const doc = await Question.findById(req.params.id);
     if (!doc) return res.status(404).json({ error: "Question not found." });
     if (!doc.isCustom) {
       return res.status(403).json({ error: "Only custom user-added questions can be deleted." });
     }
-    await Bookmark.deleteOne({ questionId: doc._id });
+    if (doc.createdBy && String(doc.createdBy) !== String(req.user._id)) {
+      return res.status(403).json({ error: "You can only delete custom questions you created." });
+    }
+    await Bookmark.deleteMany({ questionId: doc._id });
     await doc.deleteOne();
     return res.json({ deleted: true, id: String(doc._id) });
   } catch (err) {

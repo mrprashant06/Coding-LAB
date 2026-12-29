@@ -1,13 +1,15 @@
 const express = require("express");
 const Question = require("../models/Question");
 const Bookmark = require("../models/Bookmark");
+const { requireAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
+router.use(requireAuth);
 
 // GET /api/bookmarks
-router.get("/", async (_req, res, next) => {
+router.get("/", async (req, res, next) => {
   try {
-    const docs = await Bookmark.find().populate("questionId").sort({ createdAt: -1 });
+    const docs = await Bookmark.find({ userId: req.user._id }).populate("questionId").sort({ createdAt: -1 });
     const bookmarks = docs
       .filter((b) => b.questionId)
       .map((b) => {
@@ -31,16 +33,16 @@ router.post("/toggle", async (req, res, next) => {
     const q = await Question.findById(questionId);
     if (!q) return res.status(404).json({ error: "Question not found." });
 
-    const existing = await Bookmark.findOne({ questionId: q._id });
+    const existing = await Bookmark.findOne({ userId: req.user._id, questionId: q._id });
     let bookmarked = false;
     if (existing) {
       await existing.deleteOne();
     } else {
-      await Bookmark.create({ questionId: q._id, note: String(req.body?.note || "").trim() });
+      await Bookmark.create({ userId: req.user._id, questionId: q._id, note: String(req.body?.note || "").trim() });
       bookmarked = true;
     }
 
-    const count = await Bookmark.countDocuments();
+    const count = await Bookmark.countDocuments({ userId: req.user._id });
     return res.json({ question_id: String(q._id), bookmarked, count });
   } catch (err) {
     return next(err);

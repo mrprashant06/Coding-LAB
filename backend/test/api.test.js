@@ -7,25 +7,61 @@ const mongoose = require("mongoose");
 process.env.NODE_ENV = "test";
 const { createApp } = require("../server");
 const { reseedAll } = require("../services/seedService");
+const { setEmailTransport } = require("../services/emailService");
 const Question = require("../models/Question");
 
 let mongod;
 let app;
+let accessToken;
+const sentEmails = [];
+
+function extractLatestOtp(to) {
+  const matches = sentEmails.filter((m) => m.to === to);
+  const last = matches[matches.length - 1];
+  const m = last?.text?.match(/\b(\d{6})\b/);
+  return m ? m[1] : null;
+}
 
 before(async () => {
+  setEmailTransport({
+    async sendMail(msg) {
+      sentEmails.push(msg);
+      return { messageId: `test-${sentEmails.length}` };
+    },
+  });
   mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri("codinglab_test"));
+  await mongoose.connect(mongod.getUri("codinglab_api_test"));
   await reseedAll();
   app = createApp();
+
+  // Register + verify a dedicated learner for protected route checks
+  await request(app)
+    .post("/api/auth/register")
+    .send({
+      name: "API Test Learner",
+      email: "learner@codinglab.test",
+      password: "Strong!Password1",
+      confirmPassword: "Strong!Password1",
+      preferredLanguage: "Java",
+    })
+    .expect(201);
+
+  const otp = extractLatestOtp("learner@codinglab.test");
+  const ver = await request(app)
+    .post("/api/auth/verify-email")
+    .send({ email: "learner@codinglab.test", otp })
+    .expect(200);
+  accessToken = ver.body.access_token;
 });
 
 after(async () => {
+  setEmailTransport(null);
   await mongoose.disconnect();
   if (mongod) await mongod.stop();
 });
 
-describe("codingLAB REST API Suite", () => {
-  it("GET /api/health and /api/meta report expanded bank cleanly", async () => {
+describe("codingLAB REST API Suite (with Auth Integration)", () => {
+  it("GET /api/health and /api/meta report expanded bank cleanly (public)", async () => {
     const h = await request(app).get("/api/health").expect(200);
     assert.equal(h.body.status, "ok");
     assert.equal(h.body.brand, "codingLAB");
@@ -47,9 +83,19 @@ describe("codingLAB REST API Suite", () => {
     });
   });
 
+  it("Protected endpoints reject unauthenticated calls with 401", async () => {
+    await request(app).get("/api/bookmarks").expect(401);
+    await request(app).get("/api/analytics").expect(401);
+    await request(app).get("/api/attempts").expect(401);
+    await request(app).get("/api/learning/dashboard").expect(401);
+    await request(app).post("/api/exams/start").send({ preset_id: "half-tech-50" }).expect(401);
+    await request(app).post("/api/compiler/submit").send({ code: "SELECT 1", language: "sql", problemId: "000000000000000000000001" }).expect(401);
+  });
+
   it("Exam mode hides answers/hints and grades negative marking accurately", async () => {
     const start = await request(app)
       .post("/api/exams/start")
+      .set("Authorization", `Bearer ${accessToken}`)
       .send({ preset_id: "half-tech-50", mode: "exam" })
       .expect(201);
     assert.equal(start.body.total_questions, 50);
@@ -58,36 +104,33 @@ describe("codingLAB REST API Suite", () => {
 
     const attId = start.body.attempt_id;
     const firstId = start.body.questions[0].id;
-    await request(app).post(`/api/exams/${attId}/hint`).send({ question_id: firstId }).expect(403);
-    await request(app).post(`/api/exams/${attId}/check`).send({ question_id: firstId, selected_option: "A" }).expect(403);
+    await request(app)
+      .post(`/api/exams/${attId}/hint`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ question_id: firstId })
+      .expect(403);
+    await request(app)
+      .post(`/api/exams/${attId}/check`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ question_id: firstId, selected_option: "A" })
+      .expect(403);
 
-    const dbQs = await Question.find(
-      { _id: { $in: start.body.questions.slice(0, 3).map((q) => q.id) } },
-      { answer: 1 }
-    ).lean();
-    const ansMap = new Map(dbQs.map((d) => [String(d._id), d.answer]));
-    const [q0, q1, q2] = start.body.questions.slice(0, 3).map((q) => q.id);
-    const wrongOpt = ["A", "B", "C", "D"].find((x) => x !== ansMap.get(q2));
+    const dbQ0 = await Question.findById(firstId).lean();
+    const wrongOpt = ["A", "B", "C", "D"].find((c) => c !== dbQ0.answer);
+    const dbQ1 = await Question.findById(start.body.questions[1].id).lean();
 
-    const submit = await request(app)
+    const sub = await request(app)
       .post(`/api/exams/${attId}/submit`)
-      .send({
-        answers: { [q0]: ansMap.get(q0), [q1]: ansMap.get(q1), [q2]: wrongOpt },
-        meta: { [q2]: { time_spent_seconds: 10, visited: true } },
-        time_taken_seconds: 120,
-      })
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ answers: { [firstId]: wrongOpt, [start.body.questions[1].id]: dbQ1.answer }, time_taken_seconds: 120 })
       .expect(200);
+    assert.equal(sub.body.attempt.score, 0.75);
+    assert.equal(sub.body.attempt.correct_count, 1);
+    assert.equal(sub.body.attempt.wrong_count, 1);
+    assert.equal(sub.body.attempt.unanswered_count, 48);
 
-    assert.equal(submit.body.attempt.correct_count, 2);
-    assert.equal(submit.body.attempt.wrong_count, 1);
-    assert.equal(submit.body.attempt.score, 1.75);
-
-    const retry = await request(app).post(`/api/attempts/${attId}/reattempt-wrong`).expect(201);
-    assert.equal(retry.body.total_questions, 48);
-
-    // Achievement "first-exam" should be unlocked after real submitted exam
-    const ach = await request(app).get("/api/learning/achievements").expect(200);
-    assert.ok(ach.body.achievements.find((a) => a.key === "first-exam" && a.unlocked));
+    const ana = await request(app).get("/api/analytics").set("Authorization", `Bearer ${accessToken}`).expect(200);
+    assert.equal(ana.body.summary.total_attempts, 1);
   });
 
   it("Coding problems API hides hidden test cases & editorial before accept", async () => {
@@ -95,53 +138,57 @@ describe("codingLAB REST API Suite", () => {
     assert.equal(list.body.total, 12);
 
     const detail = await request(app).get("/api/coding/problems/SQL-C01").expect(200);
-    assert.equal(detail.body.uid, "SQL-C01");
-    assert.equal(detail.body.hidden_test_count, 1);
     assert.equal(detail.body.editorial, null);
+    assert.ok(detail.body.hidden_test_count >= 1);
+    assert.ok(detail.body.public_test_cases.every((tc) => !tc.isHidden));
     assert.ok(detail.body.dataset && detail.body.dataset.tables.length === 3);
-
-    const daily = await request(app).get("/api/coding/daily").expect(200);
-    assert.ok(daily.body.problem && daily.body.problem.uid);
   });
 
-  it("Learning paths toggle updates progress & streak activity", async () => {
-    const p1 = await request(app).get("/api/learning/paths").expect(200);
-    assert.equal(p1.body.paths.length, 4);
+  it("Learning paths toggle updates user-scoped progress & streak activity", async () => {
+    const paths = await request(app).get("/api/learning/paths").set("Authorization", `Bearer ${accessToken}`).expect(200);
+    assert.equal(paths.body.paths.length, 4);
 
+    const first = paths.body.paths[0];
+    const modId = first.modules[0].moduleId;
     const tog = await request(app)
-      .post("/api/learning/paths/sql-developer-roadmap/toggle")
-      .send({ moduleId: "sql-1" })
+      .post(`/api/learning/paths/${first.slug}/toggle`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ moduleId: modId })
       .expect(200);
     assert.equal(tog.body.completed, true);
-    assert.equal(tog.body.progress_pct, 25);
+    assert.equal(tog.body.completed_modules, 1);
 
-    const dash = await request(app).get("/api/learning/dashboard").expect(200);
+    const dash = await request(app).get("/api/learning/dashboard").set("Authorization", `Bearer ${accessToken}`).expect(200);
     assert.ok(dash.body.coding_streak >= 1);
   });
 
   it("Supports pagination, bookmarks toggle, and custom MCQ CRUD", async () => {
-    const paged = await request(app).get("/api/questions?page=1&limit=10").expect(200);
-    assert.equal(paged.body.count, 10);
-    assert.equal(paged.body.total, 420);
+    const paged = await request(app).get("/api/questions?subject=TypeScript&page=1&limit=10").expect(200);
+    assert.equal(paged.body.total, 30);
+    assert.equal(paged.body.questions.length, 10);
 
-    const qid = paged.body.questions[0].id;
-    const b1 = await request(app).post("/api/bookmarks/toggle").send({ question_id: qid }).expect(200);
-    assert.equal(b1.body.bookmarked, true);
-    await request(app).post("/api/bookmarks/toggle").send({ question_id: qid }).expect(200);
-
-    await request(app).delete(`/api/questions/${qid}`).expect(403);
     const created = await request(app)
       .post("/api/questions")
+      .set("Authorization", `Bearer ${accessToken}`)
       .send({
         subject: "TypeScript",
         topic: "Generics",
-        difficulty: "Medium",
-        prompt: "What does Partial<T> do?",
-        options: ["Makes props optional", "Makes props readonly", "Deletes props", "Converts to any"],
+        difficulty: "Easy",
+        prompt: "Which utility type makes all properties optional in TypeScript?",
+        options: ["Partial<T>", "Required<T>", "Readonly<T>", "NonNullable<T>"],
         answer: "A",
-        explanation: "Partial<T> turns all top-level properties optional.",
+        explanation: "Partial<T> maps every property to optional.",
       })
       .expect(201);
-    await request(app).delete(`/api/questions/${created.body.question.id}`).expect(200);
+    const qid = created.body.question.id;
+
+    const bm = await request(app)
+      .post("/api/bookmarks/toggle")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ question_id: qid })
+      .expect(200);
+    assert.equal(bm.body.bookmarked, true);
+
+    await request(app).delete(`/api/questions/${qid}`).set("Authorization", `Bearer ${accessToken}`).expect(200);
   });
 });

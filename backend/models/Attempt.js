@@ -18,6 +18,7 @@ const attemptAnswerSchema = new mongoose.Schema(
 
 const attemptSchema = new mongoose.Schema(
   {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
     presetId: { type: String, required: true, index: true },
     presetName: { type: String, required: true },
     mode: { type: String, required: true, enum: ["exam", "practice", "thinking"] },

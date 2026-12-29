@@ -8,7 +8,8 @@ function todayKey(d = new Date()) {
   return d.toISOString().slice(0, 10);
 }
 
-async function recordActivity(inc = {}) {
+async function recordActivity(userId, inc = {}) {
+  if (!userId) return;
   const key = todayKey();
   const update = {};
   for (const field of [
@@ -22,13 +23,15 @@ async function recordActivity(inc = {}) {
     if (inc[field]) update[field] = inc[field];
   }
   if (!Object.keys(update).length) return;
-  await UserActivity.updateOne({ dateKey: key }, { $inc: update }, { upsert: true });
-  await evaluateAchievements();
+  await UserActivity.updateOne({ userId, dateKey: key }, { $inc: update }, { upsert: true });
+  await evaluateAchievements(userId);
 }
 
-async function computeStreak() {
+async function computeStreak(userId) {
+  if (!userId) return { current: 0, longest: 0, activeDays: 0 };
   const rows = await UserActivity.find(
     {
+      userId,
       $or: [
         { problemsSolved: { $gt: 0 } },
         { codeSubmissions: { $gt: 0 } },
@@ -45,7 +48,6 @@ async function computeStreak() {
   if (!rows.length) return { current: 0, longest: 0, activeDays: 0 };
   const dateSet = new Set(rows.map((r) => r.dateKey));
 
-  // Current streak (counting today or yesterday backwards)
   let current = 0;
   const cursor = new Date();
   if (!dateSet.has(todayKey(cursor))) {
@@ -56,7 +58,6 @@ async function computeStreak() {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
 
-  // Longest streak
   const sorted = [...dateSet].sort();
   let longest = 1;
   let run = 1;
@@ -86,23 +87,24 @@ const ACHIEVEMENT_DEFS = [
   { key: "path-step", title: "Roadmap Builder", description: "Completed your first learning path module.", category: "learning" },
 ];
 
-async function unlock(def) {
+async function unlock(userId, def) {
   await Achievement.updateOne(
-    { key: def.key },
-    { $setOnInsert: { key: def.key, title: def.title, description: def.description, category: def.category, unlockedAt: new Date() } },
+    { userId, key: def.key },
+    { $setOnInsert: { userId, key: def.key, title: def.title, description: def.description, category: def.category, unlockedAt: new Date() } },
     { upsert: true }
   );
 }
 
-async function evaluateAchievements() {
+async function evaluateAchievements(userId) {
+  if (!userId) return;
   const [acceptedByLang, exams, streak, progresses] = await Promise.all([
     CodingSubmission.aggregate([
-      { $match: { status: "Accepted", mode: "submit", problemUid: { $ne: "PLAYGROUND" } } },
+      { $match: { userId, status: "Accepted", mode: "submit", problemUid: { $ne: "PLAYGROUND" } } },
       { $group: { _id: { uid: "$problemUid", lang: "$language" } } },
     ]),
-    Attempt.find({ status: "submitted" }, { correctCount: 1, wrongCount: 1 }).lean(),
-    computeStreak(),
-    LearningProgress.find({}, { completedModuleIds: 1 }).lean(),
+    Attempt.find({ userId, status: "submitted" }, { correctCount: 1, wrongCount: 1 }).lean(),
+    computeStreak(userId),
+    LearningProgress.find({ userId }, { completedModuleIds: 1 }).lean(),
   ]);
 
   const distinctAccepted = acceptedByLang.length;
@@ -111,14 +113,14 @@ async function evaluateAchievements() {
   const totalGraded = exams.reduce((s, e) => s + (e.correctCount || 0) + (e.wrongCount || 0), 0);
   const completedLessons = progresses.reduce((s, p) => s + (p.completedModuleIds?.length || 0), 0);
 
-  if (distinctAccepted >= 1) await unlock(ACHIEVEMENT_DEFS[0]);
-  if (distinctAccepted >= 10) await unlock(ACHIEVEMENT_DEFS[1]);
-  if (sqlAccepted >= 3) await unlock(ACHIEVEMENT_DEFS[2]);
-  if (javaAccepted >= 3) await unlock(ACHIEVEMENT_DEFS[3]);
-  if (exams.length >= 1) await unlock(ACHIEVEMENT_DEFS[4]);
-  if (totalGraded >= 100) await unlock(ACHIEVEMENT_DEFS[5]);
-  if (streak.longest >= 7) await unlock(ACHIEVEMENT_DEFS[6]);
-  if (completedLessons >= 1) await unlock(ACHIEVEMENT_DEFS[7]);
+  if (distinctAccepted >= 1) await unlock(userId, ACHIEVEMENT_DEFS[0]);
+  if (distinctAccepted >= 10) await unlock(userId, ACHIEVEMENT_DEFS[1]);
+  if (sqlAccepted >= 3) await unlock(userId, ACHIEVEMENT_DEFS[2]);
+  if (javaAccepted >= 3) await unlock(userId, ACHIEVEMENT_DEFS[3]);
+  if (exams.length >= 1) await unlock(userId, ACHIEVEMENT_DEFS[4]);
+  if (totalGraded >= 100) await unlock(userId, ACHIEVEMENT_DEFS[5]);
+  if (streak.longest >= 7) await unlock(userId, ACHIEVEMENT_DEFS[6]);
+  if (completedLessons >= 1) await unlock(userId, ACHIEVEMENT_DEFS[7]);
 }
 
 module.exports = { todayKey, recordActivity, computeStreak, evaluateAchievements, ACHIEVEMENT_DEFS };

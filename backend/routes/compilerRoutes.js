@@ -4,6 +4,7 @@ const CodingSubmission = require("../models/CodingSubmission");
 const SqlDataset = require("../models/SqlDataset");
 const { createRateLimiter } = require("../middleware/rateLimit");
 const { recordActivity } = require("../services/activityService");
+const { requireAuth, optionalAuth } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 const execLimiter = createRateLimiter({ windowMs: 60_000, max: 35 });
@@ -74,7 +75,7 @@ router.post("/sql-preview", execLimiter, async (req, res, next) => {
 });
 
 // POST /api/compiler/run (sample / custom input — NEVER exposes hidden test cases)
-router.post("/run", execLimiter, async (req, res, next) => {
+router.post("/run", optionalAuth, execLimiter, async (req, res, next) => {
   try {
     const { language, code, stdin = "", problemId = null, datasetId = null } = req.body || {};
     if (!code || !String(code).trim()) {
@@ -109,8 +110,8 @@ router.post("/run", execLimiter, async (req, res, next) => {
       mode: "run",
     });
 
-    if (language === "sql" || language === "mysql") {
-      await recordActivity({ sqlQueriesRun: 1 });
+    if (req.user?._id && (language === "sql" || language === "mysql")) {
+      await recordActivity(req.user._id, { sqlQueriesRun: 1 });
     }
     return res.json(result);
   } catch (err) {
@@ -118,8 +119,8 @@ router.post("/run", execLimiter, async (req, res, next) => {
   }
 });
 
-// POST /api/compiler/submit (runs public + hidden tests, saves submission history & activity)
-router.post("/submit", execLimiter, async (req, res, next) => {
+// POST /api/compiler/submit (authenticated — judges public + hidden tests, saves submission history & activity)
+router.post("/submit", requireAuth, execLimiter, async (req, res, next) => {
   try {
     const { language, code, problemId, notes = "" } = req.body || {};
     if (!code || !String(code).trim()) {
@@ -148,14 +149,16 @@ router.post("/submit", execLimiter, async (req, res, next) => {
       mode: "submit",
     });
 
-    // Check if this is the first time solving this problem
+    // Check if this is the first time solving this problem for this user
     const prevAccepted = await CodingSubmission.exists({
+      userId: req.user._id,
       problemId: p._id,
       status: "Accepted",
       mode: "submit",
     });
 
     const sub = await CodingSubmission.create({
+      userId: req.user._id,
       problemId: p._id,
       problemUid: p.uid,
       problemTitle: p.title,
@@ -170,7 +173,7 @@ router.post("/submit", execLimiter, async (req, res, next) => {
       mode: "submit",
     });
 
-    await recordActivity({
+    await recordActivity(req.user._id, {
       codeSubmissions: 1,
       sqlQueriesRun: p.language === "sql" ? 1 : 0,
       problemsSolved: result.status === "Accepted" && !prevAccepted ? 1 : 0,
@@ -188,8 +191,8 @@ router.post("/submit", execLimiter, async (req, res, next) => {
   }
 });
 
-// POST /api/compiler/save (save personal snippet / draft solution)
-router.post("/save", async (req, res, next) => {
+// POST /api/compiler/save (authenticated — save personal snippet / draft solution)
+router.post("/save", requireAuth, async (req, res, next) => {
   try {
     const { language, code, problemId = null, title = "Saved Snippet", notes = "" } = req.body || {};
     if (!code || !language) return res.status(400).json({ error: "language and code are required." });
@@ -205,6 +208,7 @@ router.post("/save", async (req, res, next) => {
     }
 
     const saved = await CodingSubmission.create({
+      userId: req.user._id,
       problemId: problemId || null,
       problemUid,
       problemTitle,
@@ -221,10 +225,10 @@ router.post("/save", async (req, res, next) => {
   }
 });
 
-// GET /api/compiler/submissions
-router.get("/submissions", async (req, res, next) => {
+// GET /api/compiler/submissions (authenticated, scoped to current user)
+router.get("/submissions", requireAuth, async (req, res, next) => {
   try {
-    const filter = {};
+    const filter = { userId: req.user._id };
     if (req.query.problemId) filter.problemId = req.query.problemId;
     if (req.query.language) filter.language = req.query.language;
     const limit = Math.min(Math.max(parseInt(req.query.limit || "40", 10) || 40, 1), 100);
