@@ -1197,7 +1197,6 @@ export default function App() {
         open={sidebarOpen}
         collapsed={sidebarCollapsed}
         onClose={() => setSidebarOpen(false)}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         onNavigate={handleNavigate}
         onOpenCodingFilter={handleOpenCodingFilter}
         onOpenPlayground={handleOpenPlayground}
@@ -1210,7 +1209,16 @@ export default function App() {
       <div className={`main-wrap ${sidebarCollapsed ? "collapsed" : ""}`}>
         <header className="topbar">
           <div className="topbar-left">
-            <button className="icon-btn mobile-only" type="button" title="Open menu" onClick={() => setSidebarOpen(true)}>
+            <button
+              className="icon-btn"
+              type="button"
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label="Toggle navigation sidebar"
+              onClick={() => {
+                if (window.matchMedia("(max-width: 960px)").matches) setSidebarOpen(true);
+                else setSidebarCollapsed((c) => !c);
+              }}
+            >
               <IconMenu size={16} />
             </button>
             <img src="/logo-icon.svg" alt="" className="brand-icon mobile-only" style={{ width: 24, height: 24 }} aria-hidden="true" />
@@ -1227,14 +1235,6 @@ export default function App() {
               <span>Search MCQs…</span>
               <kbd>Ctrl K</kbd>
             </button>
-
-            <span
-              className="runner-pill"
-              title={runnerStatus.connected ? "Isolated compiler runner online at http://127.0.0.1:5055" : "Runner service unreachable — run start.bat or npm run start:runner"}
-            >
-              <span className={`dot ${runnerStatus.connected ? "ok" : "off"}`} />
-              {runnerStatus.connected ? "Runner OK" : "Runner Offline"}
-            </span>
 
             {user && (
               <button className="icon-btn with-count" type="button" title="View bookmarks" onClick={() => handleNavigate("bookmarks")}>

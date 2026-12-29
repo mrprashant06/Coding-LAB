@@ -7,8 +7,6 @@ import {
   IconBrain,
   IconBug,
   IconChevronDown,
-  IconChevronLeft,
-  IconChevronRight,
   IconClipboardList,
   IconCode,
   IconCompass,
@@ -32,7 +30,6 @@ export default function Sidebar({
   open,
   collapsed,
   onClose,
-  onToggleCollapse,
   onNavigate,
   onOpenCodingFilter,
   onOpenPlayground,
@@ -195,16 +192,6 @@ export default function Sidebar({
               {!collapsed && <span>Sign In / Register</span>}
             </button>
           )}
-          <button
-            className="btn btn-ghost btn-sm desktop-only"
-            style={{ width: "100%" }}
-            type="button"
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={onToggleCollapse}
-          >
-            {collapsed ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
-            {!collapsed && <span>Collapse</span>}
-          </button>
           <div className="copyright-note">© codingLAB</div>
         </div>
       </aside>
