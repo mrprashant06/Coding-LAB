@@ -1729,3 +1729,88 @@ kbd {
   .pw-rules { grid-template-columns: 1fr; }
   .otp-box { height: 40px !important; font-size: 17px !important; }
 }
+
+/* ═══════════════ TRAILING DOT + RING CUSTOM CURSOR ═══════════════ */
+.custom-cursor-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.cursor-dot,
+.cursor-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: opacity 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.cursor-dot {
+  width: 8px;
+  height: 8px;
+  background: #e6edf3;
+}
+.cursor-ring {
+  width: 40px;
+  height: 40px;
+  border: 1.5px solid rgba(230, 237, 243, 0.72);
+  background: transparent;
+}
+
+[data-theme="light"] .cursor-dot {
+  background: #111827;
+}
+[data-theme="light"] .cursor-ring {
+  border-color: rgba(17, 24, 39, 0.65);
+}
+
+.cursor-dot.visible,
+.cursor-ring.visible {
+  opacity: 1;
+}
+.cursor-dot.hovered {
+  background: var(--primary);
+}
+.cursor-ring.hovered {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.cursor-ring.pressed {
+  border-color: var(--cyan);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html.has-custom-cursor,
+  html.has-custom-cursor body,
+  html.has-custom-cursor a,
+  html.has-custom-cursor button,
+  html.has-custom-cursor [role="button"],
+  html.has-custom-cursor [role="tab"],
+  html.has-custom-cursor [role="radio"],
+  html.has-custom-cursor summary,
+  html.has-custom-cursor label {
+    cursor: none !important;
+  }
+
+  /* Restore native cursor over code editors, inputs, and resize dividers */
+  html.has-custom-cursor input:not([type="checkbox"]):not([type="radio"]),
+  html.has-custom-cursor textarea,
+  html.has-custom-cursor select,
+  html.has-custom-cursor [contenteditable="true"],
+  html.has-custom-cursor .cm-editor,
+  html.has-custom-cursor .cm-content {
+    cursor: text !important;
+  }
+  html.has-custom-cursor .ide-resizer {
+    cursor: col-resize !important;
+  }
+}
+
+@media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce), print {
+  .custom-cursor-layer { display: none !important; }
+}
